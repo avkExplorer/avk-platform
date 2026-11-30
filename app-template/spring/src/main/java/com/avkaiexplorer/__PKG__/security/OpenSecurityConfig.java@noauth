@@ -18,7 +18,13 @@ public class OpenSecurityConfig {
 	@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 	SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 		http.authorizeHttpRequests(requests -> requests.anyRequest().permitAll());
-		http.csrf(csrf -> csrf.disable());
+		// No login and no session, so nothing for a forged request to ride on: forms and API calls need no CSRF token.
+		// [[if web]]
+		http.csrf(csrf -> csrf.ignoringRequestMatchers("/contact"));
+		// [[end]]
+		// [[if api]]
+		http.csrf(csrf -> csrf.ignoringRequestMatchers("/api/**"));
+		// [[end]]
 		return http.build();
 	}
 

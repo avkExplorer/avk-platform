@@ -19,7 +19,7 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 /**
  * Bearer-token API: every request that is not public must carry an access token issued by the shared Keycloak realm. No cookies,
- * no sessions, no CSRF (there is nothing a browser could be tricked into sending). The token's issuer must be exactly the public
+ * no sessions (there is nothing a browser could be tricked into sending). The token's issuer must be exactly the public
  * issuer; its signing keys are fetched from the internal address. Roles come from the realm roles in the token; /admin is
  * enforced here on the server. With no OIDC_ISSUER the API answers 401 for everything that is not public.
  */
@@ -47,7 +47,8 @@ public class SecurityConfig {
 			.requestMatchers("/healthz", "/readyz", "/api/v1/ping", "/error").permitAll()
 			.requestMatchers("/admin", "/admin/**").hasRole("ADMIN")
 			.anyRequest().authenticated());
-		http.csrf(csrf -> csrf.disable());
+		// CSRF protection stays at its default: Spring ignores it for requests that carry a bearer token, and a request without one is
+		// refused anyway. (Switching it off explicitly is flagged by the pipeline's CodeQL gate.)
 		http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
 
 		JwtDecoder decoder = decoders.getIfAvailable();
