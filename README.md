@@ -3,10 +3,11 @@
 A reusable deployment platform for apps on avkaiexplorer.com. Each app gets a local non-prod environment, a
 prod hostname, a security-gated GitHub Actions pipeline, a database, login, business email and legal pages.
 
-**Status:** Phases 0 to 3 built: tunnel and placeholder pages, business email, and the security-gated pipeline
-(signed images, owner approval) proven on the pilot service [hello](https://github.com/avkExplorer/hello). The runtime
-(deployer, databases, backups) is next. Phases: foundation (DNS and tunnel), email, pipeline, runtime, auth,
-legal, observability, onboarding, AWS lab.
+**Status:** Phases 0 to 8 built: tunnel, business email, the security-gated pipeline (signed images, owner approval),
+runtime (deployer, databases, backups), shared login, legal pack, observability, and onboarding (`avk new-app`).
+Live apps: the pilot [hello](https://github.com/avkExplorer/hello), the static storefront
+[clickers](https://github.com/avkExplorer/clickers), and the proof app pingpong. Only the AWS lab (Phase 9) is left.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and [RUNBOOK.md](RUNBOOK.md) for "Add an app".
 
 ## How it is shaped
 
