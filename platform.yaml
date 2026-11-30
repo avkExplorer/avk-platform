@@ -5,13 +5,13 @@ github_owner: avkExplorer
 
 # The ONLY place signing identities are stored. The deployer (Phase 4) trusts an image only if its build signature
 # AND the owner's approval attestation carry exactly these identities. `{ref}` expands to each entry of allowed_refs.
-# Confirmed from a real certificate on 2026-11-24 (SAN ends in @refs/heads/main). Pin to a commit SHA in Phase 8.
+# Confirmed from a real certificate on 2026-11-24 (SAN ends in @refs/heads/main). Pinned to a commit SHA in Phase 8 (tag v2).
 signing:
   issuer: https://token.actions.githubusercontent.com
   build_identity: https://github.com/avkExplorer/avk-platform/.github/workflows/release.yml@{ref}
   approval_identity: https://github.com/avkExplorer/avk-platform/.github/workflows/approve.yml@{ref}
   approval_predicate_type: https://avkaiexplorer.com/attestations/prod-approval/v1
-  allowed_refs: [refs/heads/main, e06c5051c6cdbff8064327f1ce1eb57cfac750f3, cac8e8d9634c3761a198f1d0e1064140e435c167]   # main and v1 stay until every app calls v2; then remove them
+  allowed_refs: [cac8e8d9634c3761a198f1d0e1064140e435c167]   # v2 only: every app calls it. An image signed by main or v1 can no longer be deployed (rollback to one needs a rebuild).
 
 # The commit of the reusable workflows (tag v1) that new apps call.  writes it into the app's workflow files. A signed
 # release carries this exact ref in its identity, so it must also be listed in signing.allowed_refs. Move it forward by tagging a new
