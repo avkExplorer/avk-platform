@@ -1,6 +1,6 @@
 # Architecture
 
-Status: complete through Phase 8. Phase 9 (AWS lab) is the only part still planned.
+Status: complete through Phase 8; the Phase 9 AWS lab is built (code only until the first session).
 
 ## The whole picture
 
@@ -74,6 +74,27 @@ IP is in no DNS record.
 runs idempotent steps (repo, files, secrets, database, login client, mail alias, DNS via Terraform, stg, Wall).
 `avk retire-app <name>` takes a final backup, needs the typed words `retire <name>`, archives the repo and keeps
 databases and secrets. See `RUNBOOK.md` ("Add an app").
+
+## Local vs AWS: what maps to what
+
+The AWS lab (`infra/aws-lab/`, `avk aws`) runs the SAME signed image in a production-shaped stack for a few hours, then is destroyed.
+
+| On the PC (prod) | In the AWS lab | Note |
+|---|---|---|
+| Compose service, blue/green | ECS Fargate service (one task) | image by digest from GHCR; amd64 tasks because our images are amd64-only |
+| Traefik routing by Host | Application Load Balancer, HTTPS listener | ACM certificate for `lab-<app>.avkaiexplorer.com` |
+| Cloudflare Tunnel | Public ALB (DNS-only CNAME in Cloudflare) | TLS ends at the ALB; no proxy in front |
+| pg-prod | RDS PostgreSQL db.t4g.micro, single AZ, encrypted, private | skipped final snapshot, no deletion protection (lab only) |
+| `secrets/*.env` | Secrets Manager (DB password) | the task pulls it at start; login and mail values are lab placeholders |
+| `avk deploy` trust checks | `avk aws up` runs the same four checks first | an unapproved digest is refused before Terraform runs |
+| Migration container | One-off ECS task, same image, command override | runs between the database apply and the service apply |
+| Task Scheduler (agent, backups) | EventBridge (not built; the lab is manual) | |
+| Docker logs, Loki | CloudWatch Logs, 1-day retention | |
+
+Guard rails: no NAT gateway (about $33/month idle), no Multi-AZ, every resource tagged `project=avk-lab`, `up` refuses while a previous
+session is not destroyed, and `down` fails if anything tagged `project=avk-lab` remains (the kept bootstrap bucket and roles are excluded).
+GitHub gets no AWS key: the bootstrap stack creates an OIDC provider and a role per app that only
+`repo:<owner>/<app>:environment:lab` may assume.
 
 ## Limits
 
