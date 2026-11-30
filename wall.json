@@ -5,7 +5,7 @@
   "description": "Deployment platform for avkaiexplorer.com: security-gated pipeline, local stg, tunnelled prod.",
   "kind": "service",
   "stage": "completed",
-  "progress": "Phases 0-7 accepted; Phase 8 built (new-app, retire-app, 3 apps live), awaiting acceptance. Next: Phase 9 AWS lab",
+  "progress": "Phases 0-8 accepted (3 apps live via avk new-app). Next: Phase 9 AWS lab",
   "stack": ["Python", "Docker Compose", "Terraform", "Cloudflare", "GitHub Actions"],
   "requires": ["python", "docker", "git"],
   "setup": [
