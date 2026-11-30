@@ -292,12 +292,34 @@ Keycloak again and put the new login in `keycloak-admin.env`.
 - **What reads what:** Prometheus scrapes each app's `:8081/actuator/prometheus` (private port, never published), Traefik `:8083`, and a read-only Postgres role `avk_monitor`; Alloy tails the container log files (no Docker socket) into Loki (14 days). Prometheus keeps 15 days.
 - **Broken?** `python -m avk obs status`; `docker logs avk-obs-<name>-1`.
 
-## Add a new app (by hand until Phase 8 automates it)
-1. New repo from the template (`app-template/`), add it to `platform.yaml` (`avk validate`), give it a `wall.json`.
-2. `avk secrets init <app> --env stg` and `--env prod`, `avk db create <app> --env stg|prod`.
-3. Login: `avk auth client <app> --env stg|prod`, copy `app-template/auth-starter/`. Policies: a `legal:` block, `avk legal render <app>`, `avk legal smtp <app> --env ...`, `app-template/legal-starter/`.
-4. `avk stg up <app> --build`; push; the release workflow builds and signs; approve `prod`; `avk deploy-agent`.
-5. Add a Better Stack monitor for its `/healthz` and, if it runs scheduled jobs, a heartbeat. `avk tf plan` for its DNS.
+## Add an app
+Run from the platform folder (on `main`), in PowerShell, with `$env:PYTHONPATH="cli"`:
+```
+python -m avk new-app <name> --type web|api|static [--no-auth] [--no-db] --dry-run   # the plan, changes nothing
+python -m avk new-app <name> --type api                                              # shows the plan, asks ONCE, runs
+```
+It creates the sibling folder and GitHub repo from the template, secrets, database, login client, mail alias
+(`support-<name>@`), DNS and tunnel route (Terraform plan shows only the new records), the stg stack and the Wall entry.
+Re-running is safe: finished steps are skipped (`%AVK_HOME%\state\newapp\<name>.json`). An existing folder is adopted:
+files that differ are reported, never overwritten (`--update-template` to take the template's version).
+
+After it finishes:
+1. Push to `main` of the new repo; the `ci` and `release` workflows run; approve `prod` in GitHub.
+2. `python -m avk deploy-agent` (or wait up to 5 minutes), then open `https://<name>.avkaiexplorer.com`.
+3. Add a Better Stack monitor for `https://<name>.avkaiexplorer.com/healthz` (manual, your account).
+4. An existing app (like `clickers`) is adopted with `--type static --site <folder>`; assets must be self-hosted (CSP is `default-src 'self'`).
+
+A pipeline gate that fails on a new app is normal on the first run; fix the finding in the app repo, not by loosening the gate.
+
+## Retire an app
+`python -m avk retire-app <name>` shows what will happen. It is destructive: it stops the containers, takes a final
+backup, removes the DNS record and route, and archives the repo. Databases and secrets are kept. It needs
+`--confirm "retire <name>"`.
+
+## Change the reusable workflows
+Edit `.github/workflows/*.yml`, merge, tag a new version (`v3`), review, then in ONE pull request change
+`workflow_ref` and add the new commit to `signing.allowed_refs`. Move each app's workflow files to the new SHA (one PR
+per app). Remove the old SHA from `allowed_refs` only after every app calls the new one.
 
 ## Move prod to a VPS
 Only three things change: where `avk prod up` runs, where the deployer runs, and the tunnel connector. (1) Make a small Linux VPS with Docker; clone the repo and
