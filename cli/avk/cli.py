@@ -8,7 +8,7 @@ import json
 import ssl
 import sys
 
-from avk import __version__, alerts, auth, backup, config, dbadmin, doctor, dockerwatch, health, landing, legal, logs, mail, newapp, obs, prod, secretgen, stg, tf, truststore
+from avk import __version__, alerts, auth, aws, backup, config, dbadmin, doctor, dockerwatch, health, landing, legal, logs, mail, newapp, obs, prod, secretgen, stg, tf, truststore
 from avk.deployer import agent
 
 
@@ -187,6 +187,28 @@ def build_parser() -> argparse.ArgumentParser:
     rap.add_argument("name")
     rap.add_argument("--confirm", help='type "retire <name>" to go ahead')
     rap.set_defaults(func=newapp.main_retire)
+
+    awsp = sub.add_parser("aws", help="Phase 9 AWS lab: deploy an approved image to ECS + RDS + ALB for a session, then destroy it").add_subparsers(dest="action", required=True)
+
+    def aws_common(a):
+        a.add_argument("--region", default="us-east-1")
+        a.add_argument("--profile", help="AWS CLI profile (default: the CLI's default credentials)")
+        a.set_defaults(func=aws.main)
+
+    awb = awsp.add_parser("bootstrap", help="the kept stack: GitHub OIDC provider, deploy roles, Terraform state bucket (plan only without --apply)")
+    awb.add_argument("--apply", action="store_true")
+    aws_common(awb)
+    awu = awsp.add_parser("up", help="START A SESSION (costs money until `down`): trust checks, then Terraform, migrations, smoke checks")
+    awu.add_argument("--app", required=True)
+    awu.add_argument("--digest", required=True, help="sha256:... of an approved release")
+    awu.add_argument("--yes", action="store_true", help="you have read the cost and want this session")
+    awu.add_argument("--hours", type=int, default=4, help="expected length, only for the cost shown")
+    aws_common(awu)
+    aws_common(awsp.add_parser("status", help="what is up, for how long, the estimated cost so far"))
+    awd = awsp.add_parser("down", help="destroy the session, then fail if anything tagged project=avk-lab is left")
+    awd.add_argument("--yes", action="store_true")
+    aws_common(awd)
+    aws_common(awsp.add_parser("cost", help="Cost Explorer, month to date, tag project=avk-lab"))
 
     seedp = sub.add_parser("seed", help="load synthetic data into stg (never prod)")
     seedp.add_argument("app")

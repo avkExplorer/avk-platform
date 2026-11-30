@@ -321,6 +321,25 @@ Edit `.github/workflows/*.yml`, merge, tag a new version (`v3`), review, then in
 `workflow_ref` and add the new commit to `signing.allowed_refs`. Move each app's workflow files to the new SHA (one PR
 per app). Remove the old SHA from `allowed_refs` only after every app calls the new one.
 
+## Run an AWS lab session
+Needs the bootstrap stack once (`python -m avk aws bootstrap --apply`, you sign in to AWS first: `aws sso login` or `aws configure`).
+```
+python -m avk aws up --app hello --digest sha256:<digest of an approved release>   # shows the cost, asks for a typed yes
+python -m avk aws status                                                          # time up, estimated cost, tagged resources
+python -m avk aws down                                                            # destroy, then verify nothing tagged project=avk-lab is left
+```
+`up` runs the PC's trust checks (registered, signed build, owner approval) BEFORE Terraform. It creates the network, RDS, the migration
+task, the service and the load balancer (about 8-12 minutes), then checks `https://lab-<app>.avkaiexplorer.com`. Login and mail are
+placeholders in the lab: it proves the platform shape, not Keycloak. If `up` fails half-way, a session record stays and `up` refuses until
+`down` has run. **Always run `down` the same day.** Estimated cost is about $0.08 per hour for one app.
+
+## The AWS bill went up
+1. `python -m avk aws status` and the AWS console (Billing, tag `project=avk-lab`). A session left up costs about $1.90 per day.
+2. `python -m avk aws down`. If it reports leftovers, delete those exact resources in the console (load balancers, RDS instances,
+   NAT gateways and Elastic IPs are the expensive ones), then run `down` again.
+3. `python -m avk aws cost` shows month to date for the tag (Cost Explorer lags about a day; the `project` tag must be activated as a
+   cost allocation tag). Budgets alerts at $5, $15 and $25 email you.
+
 ## Move prod to a VPS
 Only three things change: where `avk prod up` runs, where the deployer runs, and the tunnel connector. (1) Make a small Linux VPS with Docker; clone the repo and
 restore `files\secrets|state|tfstate` as in "The PC is dead". (2) Run `avk prod up` and the deploy agent there (a cron job or systemd timer replaces the Windows
