@@ -9,8 +9,13 @@
 
 Safety rules (specs/phase-9-aws-lab.md): never a NAT gateway, never Multi-AZ, everything tagged, `up` refuses while a previous
 session is not destroyed, and the trust chain of the PC (registered + signed + approved + same digest) runs BEFORE Terraform.
-AWS credentials are read through `aws configure export-credentials` (works with a profile or SSO) and passed to the Terraform
-container by name; no key is written to disk or to GitHub.
+Which account: AVK_HOME/state/aws-lab-config.json holds {"profile": "avk", "account_id": "..."} (not in the repo). Every
+command checks that the profile really is that account before it talks to AWS, and Terraform checks it again
+(allowed_account_ids).
+
+Credentials: with an `aws login` profile the Terraform container gets a one-profile config plus the login cache, so it can renew
+the 15-minute credentials itself during a long apply. With any other profile the credentials from `aws configure
+export-credentials` are passed by name. No key is written to disk or to GitHub.
 """
 
 from __future__ import annotations
@@ -75,6 +80,10 @@ def state_path() -> Path:
 
 def bootstrap_path() -> Path:
     return home() / "state" / "aws-lab-bootstrap.json"
+
+
+def account_path() -> Path:
+    return home() / "state" / "aws-lab-config.json"
 
 
 def read_json(path: Path) -> dict | None:
@@ -144,7 +153,9 @@ class Lab:
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     secrets_loader: Callable[[], dict[str, str]] | None = None
+    login_cache: Path = field(default_factory=lambda: Path.home() / ".aws" / "login")
     notes: list[str] = field(default_factory=list)
+    account: str = ""  # set once the profile has been checked against account_path()
 
     # ---- AWS plumbing -------------------------------------------------------------------------------------------------
 
@@ -155,32 +166,59 @@ class Lab:
             env["AWS_CA_BUNDLE"] = str(roots)  # Norton re-signs TLS on this PC
         return env
 
-    def aws(self, *args: str) -> tuple[int, str, str]:
-        argv = ["aws", *args, "--region", self.region, "--output", "json"]
-        if self.profile:
-            argv += ["--profile", self.profile]
-        return self.shell(argv, self.aws_env())
-
-    def credentials(self) -> dict[str, str]:
-        argv = ["aws", "configure", "export-credentials", "--format", "process"]
-        if self.profile:
-            argv += ["--profile", self.profile]
-        code, out, err = self.shell(argv, self.aws_env())
+    def verify_account(self) -> str:
+        """Refuse to talk to AWS unless the configured profile is the configured lab account. There is no fallback to the
+        CLI's default profile."""
+        if self.account:
+            return self.account
+        conf = read_json(account_path()) or {}
+        expected = str(conf.get("account_id") or "")
+        if not re.fullmatch(r"\d{12}", expected):
+            raise SystemExit(f'fail  write the lab account to {account_path()}: {{"profile": "avk", "account_id": "<12 digits>"}}')
+        self.profile = self.profile or str(conf.get("profile") or "avk")
+        code, out, err = self.shell(["aws", "sts", "get-caller-identity", "--profile", self.profile, "--region", self.region,
+                                     "--output", "json"], self.aws_env())
         if code != 0:
-            raise SystemExit(f"fail  cannot read AWS credentials ({(err or out).strip()[:160]}). Log in first (aws sso login or aws configure).")
+            raise SystemExit(f"fail  cannot sign in to AWS ({(err or out).strip()[:160]}). Run: aws login --profile {self.profile}")
+        actual = str(json.loads(out).get("Account", ""))
+        if actual != expected:
+            raise SystemExit(f"fail  profile '{self.profile}' is account {actual or '?'}, but the lab account is {expected}. Nothing was done.")
+        self.account = expected
+        return expected
+
+    def aws(self, *args: str) -> tuple[int, str, str]:
+        self.verify_account()
+        return self.shell(["aws", *args, "--region", self.region, "--output", "json", "--profile", self.profile], self.aws_env())
+
+    def credentials(self) -> tuple[dict[str, str], list[str]]:
+        """(environment, docker volume arguments) that give the Terraform container this profile's credentials."""
+        self.verify_account()
+        code, out, _ = self.shell(["aws", "configure", "get", "login_session", "--profile", self.profile], self.aws_env())
+        session = out.strip()
+        if code == 0 and session:
+            # `aws login`: hand over only this profile (never ~/.aws/credentials) and the login cache, writable for renewal.
+            conf = home() / "state" / "aws-container-config"
+            conf.parent.mkdir(parents=True, exist_ok=True)
+            conf.write_text(f"[profile {self.profile}]\nlogin_session = {session}\nregion = {self.region}\n", encoding="utf-8", newline="\n")
+            volumes = ["-v", f"{conf}:/root/.aws/config:ro", "-v", f"{self.login_cache}:/root/.aws/login"]
+            return {"AWS_PROFILE": self.profile, "AWS_DEFAULT_REGION": self.region}, volumes
+        code, out, err = self.shell(["aws", "configure", "export-credentials", "--format", "process", "--profile", self.profile], self.aws_env())
+        if code != 0:
+            raise SystemExit(f"fail  cannot read AWS credentials ({(err or out).strip()[:160]}). Run: aws login --profile {self.profile}")
         data = json.loads(out)
         env = {"AWS_ACCESS_KEY_ID": data["AccessKeyId"], "AWS_SECRET_ACCESS_KEY": data["SecretAccessKey"], "AWS_DEFAULT_REGION": self.region}
         if data.get("SessionToken"):
             env["AWS_SESSION_TOKEN"] = data["SessionToken"]
-        return env
+        return env, []
 
     def terraform(self, stack: str, tf_args: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
         """Run Terraform in Docker for infra/aws-lab/<stack>. Values go in by NAME (-e NAME), never on the command line."""
-        env = {**self.credentials(), "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "SSL_CERT_FILE": "/certs/host-roots.pem",
+        creds, volumes = self.credentials()
+        env = {**creds, "TF_VAR_account_id": self.account, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "SSL_CERT_FILE": "/certs/host-roots.pem",
                "TF_DATA_DIR": f"/state/.terraform-aws-{stack}", "TF_PLUGIN_CACHE_DIR": "/state/plugin-cache", **(extra_env or {})}
         (home() / "tfstate" / "plugin-cache").mkdir(parents=True, exist_ok=True)
         argv = ["docker", "run", "--rm", "-i", "-v", f"{config.REPO_ROOT}:/repo", "-v", f"{home() / 'tfstate'}:/state",
-                "-v", f"{home() / 'certs' / 'host-roots.pem'}:/certs/host-roots.pem:ro", "-w", f"/repo/infra/aws-lab/{stack}"]
+                "-v", f"{home() / 'certs' / 'host-roots.pem'}:/certs/host-roots.pem:ro", *volumes, "-w", f"/repo/infra/aws-lab/{stack}"]
         for name in env:
             argv += ["-e", name]
         return self.shell([*argv, TF_IMAGE, *tf_args], env)
@@ -224,6 +262,8 @@ class Lab:
         b = read_json(bootstrap_path())
         if not b:
             raise SystemExit("fail  the bootstrap stack is not applied: run `avk aws bootstrap --apply` first")
+        if b.get("account_id") != self.verify_account():
+            raise SystemExit(f"fail  {bootstrap_path()} belongs to another account: run `avk aws bootstrap --apply` again")
         return ["-no-color", "-reconfigure", f"-backend-config=bucket={b['bucket']}", f"-backend-config=region={self.region}"]
 
     def session_env(self, app: str, image: str, hostname: str, env: dict[str, str], migrate: list[str], container: dict) -> dict[str, str]:
@@ -270,6 +310,8 @@ class Lab:
             if self.ask("Type yes to start this session: ").strip().lower() != "yes":
                 self.say("cancelled; nothing was created")
                 return 1
+
+        self.verify_account()
 
         contract = self.load_contract(app)
         migrate = list((contract.get("migrations") or {}).get("command") or [])

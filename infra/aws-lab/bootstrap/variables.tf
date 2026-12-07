@@ -15,3 +15,8 @@ variable "apps" {
   type        = list(string)
   default     = ["hello"]
 }
+
+variable "account_id" {
+  type        = string
+  description = "The only AWS account this stack may touch (passed by `avk aws`; not stored in the repo)."
+}

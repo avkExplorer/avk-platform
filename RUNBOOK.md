@@ -322,7 +322,12 @@ Edit `.github/workflows/*.yml`, merge, tag a new version (`v3`), review, then in
 per app). Remove the old SHA from `allowed_refs` only after every app calls the new one.
 
 ## Run an AWS lab session
-Needs the bootstrap stack once (`python -m avk aws bootstrap --apply`, you sign in to AWS first: `aws sso login` or `aws configure`).
+**Once per PC:** write `%AVK_HOME%\state\aws-lab-config.json` with `{"profile": "avk", "account_id": "<12-digit lab account>"}`, then
+`aws login --profile avk`. Every command refuses to run if the profile is not that account; the CLI's `default` profile is never used.
+**Do not create or join an AWS Organization** (it ends the free plan, and its policies can block the lab).
+**Each time:** if a command says it cannot sign in, run `aws login --profile avk` again. The Terraform container renews the short-lived
+credentials itself, from a one-profile config and the `~\.aws\login` cache.
+Needs the bootstrap stack once (`python -m avk aws bootstrap --apply`).
 ```
 python -m avk aws up --app hello --digest sha256:<digest of an approved release>   # shows the cost, asks for a typed yes
 python -m avk aws status                                                          # time up, estimated cost, tagged resources

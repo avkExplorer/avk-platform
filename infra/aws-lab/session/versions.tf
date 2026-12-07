@@ -27,7 +27,8 @@ terraform {
 }
 
 provider "aws" {
-  region = var.region
+  region              = var.region
+  allowed_account_ids = [var.account_id] # refuse any other account, whatever the credentials say
 
   default_tags {
     tags = {
