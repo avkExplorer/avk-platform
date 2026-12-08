@@ -16,11 +16,12 @@ CONTRACT = {"port": 8080, "health": {"ready": "/readyz"}, "smoke": [{"path": "/a
 
 
 class FakeShell:
-    def __init__(self, tagged=None, fail_on=None, task_exit=0, account="123456789012", login=True):
+    def __init__(self, tagged=None, fail_on=None, task_exit=0, stopped_reason="", account="123456789012", login=True):
         self.calls = []
         self.tagged = tagged or []
         self.fail_on = fail_on
         self.task_exit = task_exit
+        self.stopped_reason = stopped_reason
         self.account = account
         self.login = login
 
@@ -51,7 +52,7 @@ class FakeShell:
         if argv[:3] == ["aws", "ecs", "wait"]:
             return 0, "", ""
         if argv[:3] == ["aws", "ecs", "describe-tasks"]:
-            return 0, json.dumps({"tasks": [{"containers": [{"exitCode": self.task_exit}]}]}), ""
+            return 0, json.dumps({"tasks": [{"stoppedReason": self.stopped_reason, "containers": [{"exitCode": self.task_exit}]}]}), ""
         if argv[:2] == ["aws", "resourcegroupstaggingapi"]:
             return 0, json.dumps({"ResourceTagMappingList": [{"ResourceARN": a} for a in self.tagged]}), ""
         if argv[:2] == ["aws", "ce"]:
@@ -304,3 +305,52 @@ def test_a_bootstrap_record_from_another_account_is_refused():
     aws.write_json(aws.bootstrap_path(), {"bucket": "avk-lab-tfstate-old", "account_id": "999999999999"})
     with pytest.raises(SystemExit, match="another account"):
         make_lab(FakeShell()).up("hello", DIGEST, yes=True)
+
+
+def test_first_apply_creates_everything_the_migration_needs():
+    tf = "".join(f.read_text(encoding="utf-8") for f in (config.REPO_ROOT / "infra" / "aws-lab" / "session").glob("*.tf"))
+    for target in aws.DATA_TARGETS:
+        kind, name = target.split(".")
+        assert f'resource "{kind}" "{name}"' in tf, target
+    assert "aws_secretsmanager_secret_version.db" in aws.DATA_TARGETS
+    assert "aws_vpc_security_group_ingress_rule.db_from_task" in aws.DATA_TARGETS
+
+
+def test_a_task_that_never_started_shows_the_reason(bootstrapped):
+    lab = make_lab(FakeShell(task_exit=None, stopped_reason="ResourceInitializationError: no secret value"))
+    assert lab.up("hello", DIGEST, yes=True) == 1
+    assert any("AWS says: ResourceInitializationError" in s for s in lab.said)
+
+
+def test_deleted_records_in_the_tag_list_are_not_leftovers():
+    base = "arn:aws:ecs:us-east-1:123456789012:"
+    ghosts = [base + "cluster/avk-lab-hello", base + "task-definition/avk-lab-hello-migrate:1",
+              "arn:aws:ec2:us-east-1:123456789012:security-group-rule/sgr-1"]
+
+    class Ghosts(FakeShell):
+        def __call__(self, argv, env=None):
+            if argv[:3] == ["aws", "ecs", "describe-clusters"]:
+                return 0, json.dumps({"clusters": [{"status": "INACTIVE"}]}), ""
+            if argv[:3] == ["aws", "ecs", "describe-task-definition"]:
+                return 0, json.dumps({"taskDefinition": {"status": "INACTIVE"}}), ""
+            if argv[:3] == ["aws", "ec2", "describe-security-group-rules"]:
+                return 254, "", "An error occurred (InvalidSecurityGroupRuleId.NotFound)"
+            return super().__call__(argv, env)
+
+    assert make_lab(Ghosts(tagged=ghosts)).down(yes=True) == 0
+
+
+@pytest.mark.parametrize("arn, answer", [
+    ("arn:aws:ecs:us-east-1:123456789012:cluster/avk-lab-hello", (0, '{"clusters": [{"status": "ACTIVE"}]}', "")),
+    ("arn:aws:ecs:us-east-1:123456789012:cluster/avk-lab-hello", (255, "", "AccessDenied")),
+    ("arn:aws:ec2:us-east-1:123456789012:security-group-rule/sgr-1", (254, "", "UnauthorizedOperation")),
+    ("arn:aws:ec2:us-east-1:123456789012:security-group-rule/sgr-1", (0, "{}", "")),
+])
+def test_a_resource_that_is_not_clearly_gone_still_counts(arn, answer):
+    class Alive(FakeShell):
+        def __call__(self, argv, env=None):
+            if argv[:2] in (["aws", "ecs"], ["aws", "ec2"]):
+                return answer
+            return super().__call__(argv, env)
+
+    assert make_lab(Alive(tagged=[arn])).down(yes=True) == 1

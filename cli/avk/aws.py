@@ -60,6 +60,8 @@ DATA_TARGETS = (
     "aws_db_instance.lab", "aws_ecs_task_definition.migrate", "aws_ecs_cluster.lab",
     "aws_vpc_security_group_egress_rule.task_out", "aws_route_table_association.public",
     "aws_iam_role_policy.exec_secret", "aws_iam_role_policy_attachment.exec",
+    # Nothing else refers to these two, so a targeted apply would leave them out: the password itself and the way to the database.
+    "aws_secretsmanager_secret_version.db", "aws_vpc_security_group_ingress_rule.db_from_task",
 )
 
 # Login and mail are not part of the lab: the lab proves the platform shape (image, database, load balancer, TLS), not Keycloak.
@@ -372,8 +374,11 @@ class Lab:
         arn = json.loads(out)["tasks"][0]["taskArn"]
         code, out, err = self.aws("ecs", "wait", "tasks-stopped", "--cluster", cluster, "--tasks", arn)
         code, out, err = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", arn)
-        exit_code = json.loads(out)["tasks"][0]["containers"][0].get("exitCode") if code == 0 else None
+        task = json.loads(out)["tasks"][0] if code == 0 else {}
+        exit_code = (task.get("containers") or [{}])[0].get("exitCode")
         self.say(f"{'ok  ' if exit_code == 0 else 'fail'}  migration task exit code {exit_code}")
+        if exit_code != 0 and task.get("stoppedReason"):
+            self.say(f"      AWS says: {task['stoppedReason'][:600]}")
         return 0 if exit_code == 0 else 1
 
     def smoke(self, hostname: str, contract: dict) -> str | None:
@@ -402,7 +407,34 @@ class Lab:
         if code != 0:
             return [], (err or out).strip()[:200]
         arns = [r["ResourceARN"] for r in json.loads(out).get("ResourceTagMappingList", [])]
-        return sorted(a for a in arns if not any(p.search(a) for p in KEPT)), ""
+        return sorted(a for a in arns if not any(p.search(a) for p in KEPT) and not self.is_gone(a)), ""
+
+    def is_gone(self, arn: str) -> bool:
+        """The tag list keeps showing deleted things (ECS keeps INACTIVE records for free). Ask the service itself, and
+        count a resource as gone only on a clear answer; anything else stays in the leftover list."""
+        service, _, resource = arn.split(":", 5)[2], arn.split(":", 5)[4], arn.split(":", 5)[5]
+        kind, _, rest = resource.partition("/")
+        if service == "ec2" and kind == "security-group-rule":
+            code, _, err = self.aws("ec2", "describe-security-group-rules", "--security-group-rule-ids", rest)
+            return code != 0 and "InvalidSecurityGroupRuleId.NotFound" in err
+        if service != "ecs":
+            return False
+        query = {"cluster": (["describe-clusters", "--clusters", arn], "clusters", "status", "INACTIVE"),
+                 "task-definition": (["describe-task-definition", "--task-definition", arn], "taskDefinition", "status", "INACTIVE"),
+                 "service": (["describe-services", "--cluster", rest.split("/")[0], "--services", arn], "services", "status", "INACTIVE"),
+                 "task": (["describe-tasks", "--cluster", rest.split("/")[0], "--tasks", arn], "tasks", "lastStatus", "STOPPED")}.get(kind)
+        if not query:
+            return False
+        args, key, field_name, dead = query
+        code, out, _ = self.aws("ecs", *args)
+        if code != 0:
+            return False
+        data = json.loads(out or "{}")
+        found = data.get(key)
+        item = found[0] if isinstance(found, list) and found else found
+        if item:
+            return item.get(field_name) in (dead, "DELETE_IN_PROGRESS")
+        return any(f.get("reason") == "MISSING" for f in data.get("failures") or [])
 
     def status(self) -> int:
         st = read_json(state_path())
