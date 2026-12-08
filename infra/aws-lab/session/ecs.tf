@@ -86,14 +86,30 @@ resource "aws_ecs_task_definition" "app" {
     cpu_architecture        = "X86_64"
   }
 
-  container_definitions = jsonencode([merge(local.base_container, {
-    name         = "app"
-    portMappings = [{ containerPort = var.container_port, protocol = "tcp" }]
-    # Hardened like prod: no extra privileges, read-only root filesystem with a tmp dir.
-    readonlyRootFilesystem = true
-    linuxParameters        = { initProcessEnabled = true }
-    mountPoints            = [{ sourceVolume = "tmp", containerPath = "/tmp" }]
-  })])
+  # Fargate creates an empty volume owned by root (0755), so the non-root app could not write its /tmp and would not start.
+  # A short-lived first container (same image, no environment, no secrets) opens the volume up and exits.
+  container_definitions = jsonencode([
+    {
+      name                   = "tmp-init"
+      image                  = var.image
+      essential              = false
+      user                   = "0"
+      entryPoint             = ["sh", "-c"] # the image's own entry point is java
+      command                = ["chmod 1777 /tmp"]
+      readonlyRootFilesystem = true
+      mountPoints            = [{ sourceVolume = "tmp", containerPath = "/tmp" }]
+      logConfiguration       = local.base_container.logConfiguration
+    },
+    merge(local.base_container, {
+      name         = "app"
+      dependsOn    = [{ containerName = "tmp-init", condition = "SUCCESS" }]
+      portMappings = [{ containerPort = var.container_port, protocol = "tcp" }]
+      # Hardened like prod: no extra privileges, read-only root filesystem with a tmp dir.
+      readonlyRootFilesystem = true
+      linuxParameters        = { initProcessEnabled = true }
+      mountPoints            = [{ sourceVolume = "tmp", containerPath = "/tmp" }]
+    }),
+  ])
 
   volume {
     name = "tmp"
@@ -135,7 +151,8 @@ resource "aws_ecs_service" "app" {
   desired_count   = 1
   launch_type     = "FARGATE"
 
-  wait_for_steady_state = true
+  wait_for_steady_state             = true
+  health_check_grace_period_seconds = 120 # a Spring app on 0.25 vCPU needs time before the load balancer may judge it
 
   deployment_circuit_breaker {
     enable   = true
