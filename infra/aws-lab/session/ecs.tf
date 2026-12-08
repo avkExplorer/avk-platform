@@ -60,7 +60,7 @@ locals {
     image       = var.image
     essential   = true
     environment = [for k, v in local.env : { name = k, value = v }]
-    secrets     = [{ name = "SPRING_DATASOURCE_PASSWORD", valueFrom = aws_secretsmanager_secret.db.arn }]
+    secrets     = [{ name = "SPRING_DATASOURCE_PASSWORD", valueFrom = aws_secretsmanager_secret_version.db.arn }] # via the version: the value must exist first
     logConfiguration = {
       logDriver = "awslogs"
       options = {
