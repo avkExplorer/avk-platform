@@ -192,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def aws_common(a):
         a.add_argument("--region", default="us-east-1")
-        a.add_argument("--profile", help="AWS CLI profile (default: the CLI's default credentials)")
+        a.add_argument("--profile", help="AWS CLI profile (default: the one in AVK_HOME/state/aws-lab-config.json)")
         a.set_defaults(func=aws.main)
 
     awb = awsp.add_parser("bootstrap", help="the kept stack: GitHub OIDC provider, deploy roles, Terraform state bucket (plan only without --apply)")

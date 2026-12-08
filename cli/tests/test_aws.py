@@ -16,17 +16,23 @@ CONTRACT = {"port": 8080, "health": {"ready": "/readyz"}, "smoke": [{"path": "/a
 
 
 class FakeShell:
-    def __init__(self, tagged=None, fail_on=None, task_exit=0):
+    def __init__(self, tagged=None, fail_on=None, task_exit=0, account="123456789012", login=True):
         self.calls = []
         self.tagged = tagged or []
         self.fail_on = fail_on
         self.task_exit = task_exit
+        self.account = account
+        self.login = login
 
     def tf_args(self, argv):
         return argv[argv.index(aws.TF_IMAGE) + 1:] if aws.TF_IMAGE in argv else None
 
     def __call__(self, argv, env=None):
         self.calls.append((argv, env or {}))
+        if argv[:3] == ["aws", "sts", "get-caller-identity"]:
+            return 0, json.dumps({"Account": self.account}), ""
+        if argv[:4] == ["aws", "configure", "get", "login_session"]:
+            return (0, "arn:aws:iam::123456789012:user/avk-admin\n", "") if self.login else (1, "", "")
         if argv[:3] == ["aws", "configure", "export-credentials"]:
             return 0, json.dumps({"AccessKeyId": "AKIATEST", "SecretAccessKey": "SECRETVALUE123", "SessionToken": "tok"}), ""
         tf = self.tf_args(argv)
@@ -37,7 +43,7 @@ class FakeShell:
                 return 0, json.dumps({
                     "cluster": {"value": "avk-lab-hello"}, "migrate_task_definition": {"value": "arn:td"},
                     "subnets": {"value": ["subnet-1", "subnet-2"]}, "task_security_group": {"value": "sg-1"},
-                    "state_bucket": {"value": "avk-lab-tfstate-123"}, "account_id": {"value": "123"},
+                    "state_bucket": {"value": "avk-lab-tfstate-123"}, "account_id": {"value": "123456789012"},
                     "deploy_role_arns": {"value": {"hello": "arn:role"}}}), ""
             return 0, "ok", ""
         if argv[:3] == ["aws", "ecs", "run-task"]:
@@ -65,14 +71,20 @@ def make_lab(shell, verdict=None, answers=None, http=None, tmp_home=True):
                   trust_check=lambda raw, owner, t: verdict or trust.Verdict(True, "", "trusted"),
                   contract_loader=lambda app: CONTRACT,
                   secrets_loader=lambda: {"CLOUDFLARE_API_TOKEN": "cf-token", "CLOUDFLARE_ZONE_ID": "zone"},
+                  login_cache=config.avk_home() / "login-cache",
                   ask=lambda prompt: (answers or ["yes"]).pop(0))
     lab.said = said
     return lab
 
 
+@pytest.fixture(autouse=True)
+def lab_account():
+    aws.write_json(aws.account_path(), {"profile": "avk", "account_id": "123456789012"})
+
+
 @pytest.fixture
 def bootstrapped():
-    aws.write_json(aws.bootstrap_path(), {"bucket": "avk-lab-tfstate-123", "account_id": "123"})
+    aws.write_json(aws.bootstrap_path(), {"bucket": "avk-lab-tfstate-123", "account_id": "123456789012"})
 
 
 def test_hourly_estimate_stays_a_few_cents():
@@ -129,7 +141,7 @@ def test_up_happy_path_runs_migration_between_the_two_applies(bootstrapped):
 
 
 def test_image_and_secrets_reach_terraform_only_by_name(bootstrapped):
-    shell = FakeShell()
+    shell = FakeShell(login=False)
     make_lab(shell).up("hello", DIGEST, yes=True)
     for argv, env in shell.calls:
         if shell.tf_args(argv) is None:
@@ -235,7 +247,7 @@ def test_credentials_failure_is_explained():
         return 255, "", "no credentials"
     lab = make_lab(FakeShell())
     lab.shell = broken
-    with pytest.raises(SystemExit, match="Log in first"):
+    with pytest.raises(SystemExit, match="aws login --profile avk"):
         lab.credentials()
 
 
@@ -247,3 +259,48 @@ def test_bootstrap_plan_does_not_apply_and_apply_saves_outputs():
     shell = FakeShell()
     assert make_lab(shell).bootstrap(apply=True) == 0
     assert aws.read_json(aws.bootstrap_path())["bucket"] == "avk-lab-tfstate-123"
+
+
+def test_login_profile_gives_terraform_the_session_not_a_copy_of_the_keys(bootstrapped):
+    shell = FakeShell()
+    assert make_lab(shell).up("hello", DIGEST, yes=True) == 0
+    runs = [(argv, env) for argv, env in shell.calls if shell.tf_args(argv) is not None]
+    for argv, env in runs:
+        joined = " ".join(argv)
+        assert env["AWS_PROFILE"] == "avk" and "AWS_PROFILE" in argv and "AWS_ACCESS_KEY_ID" not in env
+        assert env["TF_VAR_account_id"] == "123456789012"
+        assert ":/root/.aws/config:ro" in joined and joined.count(":/root/.aws/login") == 1
+        assert "credentials" not in joined
+    assert not any(argv[:3] == ["aws", "configure", "export-credentials"] for argv, _ in shell.calls)
+    conf = (config.avk_home() / "state" / "aws-container-config").read_text(encoding="utf-8")
+    assert conf.startswith("[profile avk]") and "default" not in conf
+
+
+@pytest.mark.parametrize("action", [lambda lab: lab.bootstrap(apply=True), lambda lab: lab.up("hello", DIGEST, yes=True),
+                                    lambda lab: lab.down(yes=True), lambda lab: lab.cost()])
+def test_the_wrong_account_is_refused_before_anything_happens(bootstrapped, action):
+    shell = FakeShell(account="999999999999")
+    with pytest.raises(SystemExit, match="Nothing was done"):
+        action(make_lab(shell))
+    assert [argv[:3] for argv, _ in shell.calls] == [["aws", "sts", "get-caller-identity"]]
+    assert not aws.state_path().exists()
+
+
+def test_every_aws_call_names_the_profile(bootstrapped):
+    shell = FakeShell()
+    make_lab(shell).up("hello", DIGEST, yes=True)
+    assert all("--profile" in argv and argv[argv.index("--profile") + 1] == "avk" for argv, _ in shell.calls if argv[0] == "aws")
+
+
+def test_without_a_lab_account_file_nothing_runs():
+    aws.account_path().unlink()
+    shell = FakeShell()
+    with pytest.raises(SystemExit, match="write the lab account"):
+        make_lab(shell).bootstrap(apply=False)
+    assert shell.calls == []
+
+
+def test_a_bootstrap_record_from_another_account_is_refused():
+    aws.write_json(aws.bootstrap_path(), {"bucket": "avk-lab-tfstate-old", "account_id": "999999999999"})
+    with pytest.raises(SystemExit, match="another account"):
+        make_lab(FakeShell()).up("hello", DIGEST, yes=True)
