@@ -6,7 +6,7 @@ prod hostname, a security-gated GitHub Actions pipeline, a database, login, busi
 **Status:** Phases 0 to 8 built: tunnel, business email, the security-gated pipeline (signed images, owner approval),
 runtime (deployer, databases, backups), shared login, legal pack, observability, and onboarding (`avk new-app`).
 Live apps: the pilot [hello](https://github.com/avkExplorer/hello), the static storefront
-[clickers](https://github.com/avkExplorer/clickers), and the proof app pingpong. The AWS lab (Phase 9, `avk aws`) is built and waits for its first session.
+[clickers](https://github.com/avkExplorer/clickers), and the proof app pingpong. The AWS lab (Phase 9, `avk aws`) has run end to end: the same signed image on ECS Fargate and RDS, then destroyed.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and [RUNBOOK.md](RUNBOOK.md) for "Add an app".
 
 ## How it is shaped
