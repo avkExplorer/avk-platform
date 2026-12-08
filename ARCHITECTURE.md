@@ -1,6 +1,6 @@
 # Architecture
 
-Status: complete through Phase 8; the Phase 9 AWS lab is built (code only until the first session).
+Status: complete through Phase 9 (the AWS lab has run end to end).
 
 ## The whole picture
 
